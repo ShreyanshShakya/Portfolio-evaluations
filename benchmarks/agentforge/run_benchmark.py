@@ -1,0 +1,341 @@
+#!/usr/bin/env python3
+"""Run one AgentForge pilot task under a controlled benchmark condition."""
+
+from __future__ import annotations
+
+import argparse
+import importlib.util
+import json
+import logging
+import os
+import platform
+import re
+import subprocess
+import sys
+import threading
+import time
+import uuid
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any
+
+
+def load_python_module(name: str, path: Path):
+    spec = importlib.util.spec_from_file_location(name, path)
+    if spec is None or spec.loader is None:
+        raise RuntimeError(f"Unable to load Python module: {path}")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def field(value: Any, key: str):
+    result = getattr(value, key, None)
+    if result is not None:
+        return result
+    try:
+        return value[key]
+    except Exception:
+        return None
+
+
+def hardware_snapshot() -> dict[str, Any]:
+    snapshot: dict[str, Any] = {
+        "platform": platform.platform(),
+        "python": sys.version,
+        "gpu_available": False,
+        "gpu_name": None,
+        "nvidia_smi": None,
+    }
+    try:
+        import torch
+        snapshot["torch_version"] = torch.__version__
+        snapshot["gpu_available"] = bool(torch.cuda.is_available())
+        if snapshot["gpu_available"]:
+            snapshot["gpu_name"] = torch.cuda.get_device_name(0)
+            snapshot["gpu_memory_gib"] = round(
+                torch.cuda.get_device_properties(0).total_memory / (1024**3), 2
+            )
+    except Exception as exc:
+        snapshot["torch_diagnostic"] = f"{type(exc).__name__}: {exc}"
+    try:
+        proc = subprocess.run(
+            ["nvidia-smi", "--query-gpu=name,memory.total", "--format=csv,noheader"],
+            capture_output=True, text=True, timeout=10, check=False,
+        )
+        snapshot["nvidia_smi"] = proc.stdout.strip() or proc.stderr.strip()
+    except Exception as exc:
+        snapshot["nvidia_smi"] = f"{type(exc).__name__}: {exc}"
+    return snapshot
+
+
+def install_instrumentation(agentforge_dir: Path, seed: int, temperature: float):
+    """Capture per-agent Ollama calls and pipeline file outcomes."""
+    sys.path.insert(0, str(agentforge_dir))
+    import config
+    from agents.base_agent import BaseAgent
+    import agents.base_agent as base_agent_module
+
+    events: list[dict[str, Any]] = []
+    event_lock = threading.Lock()
+    context = threading.local()
+    original_chat = base_agent_module.chat
+    original_run = BaseAgent.run
+
+    def tracked_run(self, task: str, use_cache: bool = True):
+        previous = getattr(context, "agent", None)
+        context.agent = self.name
+        try:
+            return original_run(self, task, use_cache=use_cache)
+        finally:
+            context.agent = previous
+
+    def tracked_chat(*args, **kwargs):
+        options = dict(kwargs.get("options") or {})
+        options["seed"] = seed
+        options["temperature"] = temperature
+        kwargs["options"] = options
+        started = time.perf_counter()
+        model = kwargs.get("model")
+        try:
+            response = original_chat(*args, **kwargs)
+            elapsed = time.perf_counter() - started
+            event = {
+                "agent": getattr(context, "agent", "unknown"),
+                "model": model,
+                "elapsed_seconds": round(elapsed, 6),
+                "prompt_eval_count": field(response, "prompt_eval_count"),
+                "eval_count": field(response, "eval_count"),
+                "total_duration_ns": field(response, "total_duration"),
+                "load_duration_ns": field(response, "load_duration"),
+                "status": "success",
+            }
+            with event_lock:
+                events.append(event)
+            return response
+        except Exception as exc:
+            with event_lock:
+                events.append({
+                    "agent": getattr(context, "agent", "unknown"),
+                    "model": model,
+                    "elapsed_seconds": round(time.perf_counter() - started, 6),
+                    "status": "error",
+                    "error": f"{type(exc).__name__}: {exc}",
+                })
+            raise
+
+    BaseAgent.run = tracked_run
+    base_agent_module.chat = tracked_chat
+    return config, events, (BaseAgent, original_run, base_agent_module, original_chat)
+
+
+def restore_instrumentation(handles):
+    BaseAgent, original_run, base_agent_module, original_chat = handles
+    BaseAgent.run = original_run
+    base_agent_module.chat = original_chat
+
+
+def score_candidate(task: dict[str, Any], project_dir: Path, scorer_path: Path):
+    scorer = load_python_module("agentforge_benchmark_scorer", scorer_path)
+    return scorer.run_task(task, project_dir)
+
+
+def extract_single_agent_code(raw: str) -> str:
+    match = re.search(r"FILE:\s*solution\.py\s*\n(.*?)\nEND_FILE", raw, flags=re.DOTALL)
+    if match:
+        return match.group(1).strip() + "\n"
+    text = raw.strip()
+    if text.startswith("```"):
+        text = re.sub(r"^```(?:python)?\s*", "", text)
+        text = re.sub(r"\s*```$", "", text)
+    return text.strip() + "\n"
+
+
+def run_single_agent(task: dict[str, Any], config, output_dir: Path, coder_model: str):
+    from agents.base_agent import BaseAgent
+
+    config.OUTPUT_DIR = output_dir
+    config.CACHE_DIR = output_dir / "cache"
+    config.ERRORS_DIR = output_dir / "errors"
+    config.PROJECT_DIR = output_dir / "project"
+    config.REPAIR_DIR = output_dir / "repair_history"
+    for path in [config.OUTPUT_DIR, config.CACHE_DIR, config.ERRORS_DIR,
+                 config.PROJECT_DIR, config.REPAIR_DIR]:
+        path.mkdir(parents=True, exist_ok=True)
+
+    agent = BaseAgent(
+        name="SingleAgentBaseline",
+        model=coder_model,
+        num_predict=4000,
+        system_prompt=(
+            "You are a precise Python implementation assistant. "
+            "Return only complete Python source code for solution.py. "
+            "Do not use Markdown fences or explanations. "
+            "Use only the Python standard library."
+        ),
+    )
+    user_prompt = (
+        task["prompt"]
+        + "\n\nReturn the complete implementation of the required public function. "
+          "The only deliverable is the contents of solution.py."
+    )
+    raw = agent.run(user_prompt, use_cache=False)
+    (config.PROJECT_DIR / "solution.py").write_text(
+        extract_single_agent_code(raw), encoding="utf-8"
+    )
+    return []
+
+
+def run_agentforge_pipeline(
+    task: dict[str, Any], config, output_dir: Path, planner_model: str,
+    coder_model: str, repair_enabled: bool,
+):
+    import main as agentforge_main
+
+    config.MAX_RETRIES = 3 if repair_enabled else 0
+    config.MAX_WORKERS = 1
+    captured: dict[str, Any] = {"file_results": []}
+    original_generate = agentforge_main.generate_all_files
+
+    def capture_generate_all_files(*args, **kwargs):
+        results = original_generate(*args, **kwargs)
+        captured["file_results"] = results
+        return results
+
+    agentforge_main.generate_all_files = capture_generate_all_files
+    try:
+        argv = [
+            task["prompt"],
+            "--planner-model", planner_model,
+            "--coder-model", coder_model,
+            "--no-cache",
+            "--workers", "1",
+            "--output-dir", str(output_dir),
+            "--log-level", "ERROR",
+        ]
+        args = agentforge_main.build_parser().parse_args(argv)
+        agentforge_main.run_pipeline(args)
+    finally:
+        agentforge_main.generate_all_files = original_generate
+    return captured["file_results"]
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--task-id", required=True)
+    parser.add_argument(
+        "--arm", required=True,
+        choices=["single_agent", "multiagent_no_code_repair", "multiagent_repair"],
+    )
+    parser.add_argument("--agentforge-dir", type=Path, required=True)
+    parser.add_argument("--tasks-file", type=Path, default=Path(__file__).with_name("tasks.json"))
+    parser.add_argument("--scorer", type=Path, default=Path(__file__).with_name("score.py"))
+    parser.add_argument("--results-dir", type=Path, default=Path("results/agentforge"))
+    parser.add_argument("--planner-model", default="qwen2.5:3b")
+    parser.add_argument("--coder-model", default="qwen2.5-coder:7b")
+    parser.add_argument("--seed", type=int, default=42)
+    parser.add_argument("--temperature", type=float, default=0.0)
+    parser.add_argument("--allow-cpu", action="store_true",
+                        help="Allow a CPU run. Do not use for the GPU benchmark comparison.")
+    args = parser.parse_args()
+
+    agentforge_dir = args.agentforge_dir.resolve()
+    if not (agentforge_dir / "main.py").is_file():
+        parser.error(f"AgentForge source not found at {agentforge_dir}")
+
+    registry = json.loads(args.tasks_file.read_text(encoding="utf-8"))
+    task = next((item for item in registry["tasks"] if item["task_id"] == args.task_id), None)
+    if task is None:
+        parser.error(f"Unknown task id: {args.task_id}")
+
+    hardware = hardware_snapshot()
+    if not args.allow_cpu and not hardware["gpu_available"]:
+        print(json.dumps({
+            "status": "blocked",
+            "reason": "CUDA GPU not detected. Connect a T4 runtime before benchmarking.",
+            "hardware": hardware,
+        }, indent=2))
+        return 2
+
+    for model in [args.planner_model, args.coder_model]:
+        check = subprocess.run(["ollama", "show", model], capture_output=True, text=True)
+        if check.returncode != 0:
+            print(f"Required Ollama model is not available: {model}\n{check.stderr}", file=sys.stderr)
+            return 2
+
+    run_id = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ") + "-" + uuid.uuid4().hex[:8]
+    output_dir = (args.results_dir / "artifacts" / task["task_id"] / args.arm / run_id).resolve()
+    output_dir.mkdir(parents=True, exist_ok=True)
+
+    config, events, handles = install_instrumentation(
+        agentforge_dir, args.seed, args.temperature
+    )
+    original_retries = config.MAX_RETRIES
+    original_workers = config.MAX_WORKERS
+    started = time.perf_counter()
+    pipeline_file_results = []
+    execution_error = None
+    logging.basicConfig(level=logging.ERROR)
+
+    try:
+        if args.arm == "single_agent":
+            pipeline_file_results = run_single_agent(
+                task, config, output_dir, args.coder_model
+            )
+        else:
+            pipeline_file_results = run_agentforge_pipeline(
+                task, config, output_dir, args.planner_model, args.coder_model,
+                repair_enabled=(args.arm == "multiagent_repair"),
+            )
+    except BaseException as exc:
+        execution_error = f"{type(exc).__name__}: {exc}"
+    finally:
+        elapsed = time.perf_counter() - started
+        config.MAX_RETRIES = original_retries
+        config.MAX_WORKERS = original_workers
+        restore_instrumentation(handles)
+
+    project_dir = output_dir / "project"
+    independent_score = score_candidate(task, project_dir, args.scorer)
+
+    prompt_tokens = [e["prompt_eval_count"] for e in events
+                     if isinstance(e.get("prompt_eval_count"), int)]
+    completion_tokens = [e["eval_count"] for e in events
+                         if isinstance(e.get("eval_count"), int)]
+    fixer_calls = sum(1 for e in events if e.get("agent") == "Fixer")
+    result = {
+        "run_id": run_id,
+        "suite_id": registry["suite_id"],
+        "task_id": task["task_id"],
+        "arm": args.arm,
+        "status": "completed" if execution_error is None else "execution_error",
+        "source": {
+            "repository": "https://github.com/ShreyanshShakya/agentforge",
+            "commit": args.agentforge_commit if hasattr(args, "agentforge_commit") else None,
+        },
+        "models": {"planner": args.planner_model, "coder": args.coder_model},
+        "sampling": {"seed": args.seed, "temperature": args.temperature},
+        "environment": hardware,
+        "wall_clock_seconds": round(elapsed, 3),
+        "model_calls": len(events),
+        "fixer_calls": fixer_calls,
+        "prompt_tokens": sum(prompt_tokens) if prompt_tokens else None,
+        "completion_tokens": sum(completion_tokens) if completion_tokens else None,
+        "token_usage_available": bool(prompt_tokens or completion_tokens),
+        "pipeline_file_results": pipeline_file_results,
+        "independent_score": independent_score,
+        "task_success": bool(independent_score["all_tests_pass"]),
+        "execution_error": execution_error,
+        "output_directory": str(output_dir),
+        "llm_calls": events,
+    }
+    result_path = args.results_dir / "runs" / task["task_id"] / args.arm / f"{run_id}.json"
+    result_path.parent.mkdir(parents=True, exist_ok=True)
+    result_path.write_text(json.dumps(result, indent=2) + "\n", encoding="utf-8")
+    print(json.dumps(result, indent=2))
+    print(f"\nSaved run record: {result_path}")
+    return 0 if result["task_success"] else 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
