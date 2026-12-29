@@ -90,3 +90,31 @@ No headline metric is publishable until:
 - Independent scoring is rerunnable.
 - Exclusions and failed runs are disclosed.
 - Limitations, model dependence, and validation scope are stated.
+
+## Source-level implementation audit (AgentForge default branch, reviewed 2026-12-29)
+
+The inspected implementation confirms these benchmark-relevant details:
+
+- The structured CLI pipeline is the target; autonomous mode is a separate `--autonomous` path and is excluded from this pilot.
+- Design-stage agents are Analyst, Architect, Critic, Planner, and Consensus, followed by FilePlanner. File generation uses Coder, ImportValidator, TestGenerator, and conditionally Fixer.
+- Default models are `qwen2.5:3b` for planner/design agents and `qwen2.5-coder:7b` for coding/validation agents.
+- Default generation parallelism is four workers; the pilot pins `--workers 1` to reduce scheduling variability.
+- `config.MAX_RETRIES` defaults to 3. Setting it to 0 disables the source-code Fixer loop because the generator iterates from 1 through `MAX_RETRIES`. The benchmark runner uses this for the multi-agent/no-code-repair arm. It does not disable test-file syntax regeneration inside `pipeline/tester.py`.
+- `generate_all_files` returns per-file `success`, `attempts`, and `error` fields. The runner captures these without changing the AgentForge source checkout.
+- `BaseAgent.run` uses the Ollama Python client, records a wall-clock duration in logs, and discards response usage metadata after extracting message content. The benchmark runner wraps the client call to capture model-call timings and Ollama usage fields when present.
+- Each run uses a fresh output directory and `--no-cache`. This prevents cache reuse and persistent repair history from contaminating another arm.
+- Integration testing is excluded from this function-level pilot; it would introduce dependency installation and runtime/network variability.
+
+### Conditions and comparability
+
+The single-agent baseline uses one direct coder-model call to implement the same task contract. The two multi-agent arms use the structured AgentForge pipeline with identical planner/coder model tags and sampling seed/temperature. This is a deliberately narrow function-generation benchmark, not a complete evaluation of large multi-file application architecture or the autonomous goal loop.
+
+The initial pilot uses seed 42 and temperature 0.0, where supported by the Ollama runtime. The run record captures exact source commit and dirty working-tree state. If Ollama does not return token counters, usage is recorded as unavailable rather than estimated.
+
+### Regression metric limitation
+
+The current runner records final file-level outcomes and repair attempts but does not yet snapshot every intermediate candidate. Therefore, regression rate is deferred until pre-repair and post-repair artifacts are captured explicitly. Do not report a regression rate from this pilot runner.
+
+### GPU execution requirement
+
+The benchmark runner refuses to start unless PyTorch reports CUDA availability, unless the explicit `--allow-cpu` override is supplied. CPU runs are diagnostic only and must not be pooled with T4 results.
