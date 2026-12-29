@@ -14,6 +14,9 @@ EVAL_DIR="${EVAL_DIR:-/content/portfolio-evaluations}"
 if [ ! -d "$AGENTFORGE_DIR/.git" ]; then
   git clone --depth 1 https://github.com/ShreyanshShakya/agentforge.git "$AGENTFORGE_DIR"
 fi
+if [ ! -d "$EVAL_DIR/.git" ]; then
+  git clone --depth 1 https://github.com/ShreyanshShakya/Portfolio-evaluations.git "$EVAL_DIR"
+fi
 
 python -m pip install --upgrade pip
 python -m pip install -r "$AGENTFORGE_DIR/requirements.txt"
