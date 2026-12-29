@@ -1,0 +1,29 @@
+# Copy this file for each experiment. Replace every TODO before execution.
+experiment:
+  id: TODO-YYYYMMDD-001
+  project: TODO
+  objective: TODO
+  status: planned
+  created_at_utc: TODO
+source:
+  repository: TODO
+  commit: TODO
+  working_tree_clean: TODO
+ data:
+  dataset_name: TODO
+  version_or_snapshot: TODO
+  provenance: TODO
+  checksum_or_manifest: TODO
+  split_strategy: TODO
+  leakage_controls: TODO
+method:
+  model_or_system: TODO
+  configuration: TODO
+  metrics: []
+execution:
+  seed: TODO
+  hardware: TODO
+  os: TODO
+  python: TODO
+  dependencies_lock_or_versions: TODO
+  command: TODO
