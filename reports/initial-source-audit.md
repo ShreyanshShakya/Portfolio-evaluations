@@ -58,7 +58,7 @@ Reviewed the structured CLI entry point, configuration, base-agent wrapper, file
 - A fresh output/cache/repair-history directory is used for every run; cache reads are disabled.
 - The benchmark pilot is limited to single-module Python function tasks. It does not claim to evaluate the autonomous loop or multi-file system design quality.
 
-The new benchmark suite contains eight tasks and a benchmark-authored scorer. The scorer and runner passed Python AST syntax checks in the connected notebook kernel. The scorer was also smoke-tested against seven temporary reference implementations successfully; the eighth temporary reference implementation used in that check had an error in the test snippet itself, so that check is not treated as a scorer defect or a benchmark result. No AgentForge-generated output has been evaluated yet.
+The new benchmark suite contains eight tasks and a benchmark-authored scorer. The scorer and runner passed Python AST syntax checks in the connected notebook kernel. The scorer was smoke-tested against temporary reference implementations for all eight tasks; all eight task scorers passed after correcting an escaping error in the first ad-hoc AF001 reference snippet. This validates the scorer mechanics only, not AgentForge. No AgentForge-generated output has been evaluated yet.
 
 ### Colab runtime verification
 
