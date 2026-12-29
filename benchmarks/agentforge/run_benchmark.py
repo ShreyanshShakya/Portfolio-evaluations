@@ -235,6 +235,7 @@ def main() -> int:
     parser.add_argument("--coder-model", default="qwen2.5-coder:7b")
     parser.add_argument("--seed", type=int, default=42)
     parser.add_argument("--temperature", type=float, default=0.0)
+    parser.add_argument("--expected-gpu", default="T4", help="Expected GPU model substring (default: T4).")
     parser.add_argument("--agentforge-commit", default=None,
                         help="Optional source commit override; otherwise detected from the checkout.")
     parser.add_argument("--allow-cpu", action="store_true",
@@ -262,10 +263,11 @@ def main() -> int:
         ).strip())
     except Exception:
         detected_commit, dirty = None, None
-    if not args.allow_cpu and not hardware["gpu_available"]:
+    gpu_matches = args.expected_gpu.lower() in str(hardware.get("gpu_name") or "").lower()
+    if not args.allow_cpu and (not hardware["gpu_available"] or not gpu_matches):
         print(json.dumps({
             "status": "blocked",
-            "reason": "CUDA GPU not detected. Connect a T4 runtime before benchmarking.",
+            "reason": f"Expected CUDA GPU containing {args.expected_gpu!r}; detected {hardware.get('gpu_name')!r}. Connect the intended Colab GPU before benchmarking.",
             "hardware": hardware,
         }, indent=2))
         return 2
