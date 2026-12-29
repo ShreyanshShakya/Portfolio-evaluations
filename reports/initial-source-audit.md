@@ -45,3 +45,21 @@ The project targets next-day average temperature and distributes city-specific m
 ## Audit status
 
 This document records README-level claims and known protocol risks only. No training, inference, retrieval, or benchmark run has been executed yet. No metric in this document is marked reproduced.
+
+## AgentForge deeper source audit — 2026-12-29
+
+Reviewed the structured CLI entry point, configuration, base-agent wrapper, file generator, and test pipeline at the inspected default-branch source revision `5abdc21a5de4ec03dc94237f1d2e9500477f5b4e`.
+
+- Default planner model: `qwen2.5:3b`; default coder model: `qwen2.5-coder:7b`.
+- Default `MAX_RETRIES=3`; setting it to zero disables the source-code Fixer loop. The test-generator's own syntax regeneration remains active.
+- Default file-generation parallelism is four; pilot pins one worker.
+- BaseAgent uses Ollama's Python client and discards usage metadata in the product path. The evaluation wrapper captures timing and response usage fields where Ollama exposes them.
+- `generate_all_files` returns per-file success, attempt count, and final error, which the evaluation wrapper records.
+- A fresh output/cache/repair-history directory is used for every run; cache reads are disabled.
+- The benchmark pilot is limited to single-module Python function tasks. It does not claim to evaluate the autonomous loop or multi-file system design quality.
+
+The new benchmark suite contains eight tasks and a benchmark-authored scorer. The scorer and runner passed Python AST syntax checks in the connected notebook kernel. The scorer was also smoke-tested against seven temporary reference implementations successfully; the eighth temporary reference implementation used in that check had an error in the test snippet itself, so that check is not treated as a scorer defect or a benchmark result. No AgentForge-generated output has been evaluated yet.
+
+### Colab runtime verification
+
+The runtime currently exposed to the connected notebook session reports `accelerator=NONE`, PyTorch `2.14.1+cpu`, `torch.cuda.is_available() == False`, and no `nvidia-smi` executable. A T4 runtime creation request through the connected service returned service-unavailable. The benchmark runner therefore blocks execution until a CUDA runtime is actually connected.
