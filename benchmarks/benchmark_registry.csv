@@ -1,5 +1,5 @@
 project,experiment_id,status,source_repository,source_commit,dataset_version,config_path,seed,environment,run_date,notes
-agentforge,,,,,,,,,,
+agentforge,agentforge-python-functions-v1,protocol_ready,https://github.com/ShreyanshShakya/agentforge,5abdc21a5de4ec03dc94237f1d2e9500477f5b4e,,benchmarks/agentforge/tasks.json,42,Colab T4 pending,2026-12-29,"8-task pilot suite and runner created; GPU connection not verified; no benchmark runs"
 realtyai,,,,,,,,,,
 brain-tumor-segmentation,,,,,,,,,,
 autobot,,,,,,,,,,
