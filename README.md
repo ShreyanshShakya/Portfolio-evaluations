@@ -13,7 +13,7 @@ A reproducible, evidence-backed evaluation hub for AI/ML portfolio projects.
 
 | Project | Evaluation focus | Status |
 |---|---|---|
-| [AgentForge](evaluations/agentforge/) | Agent task success, test pass rate, repair effectiveness, latency, token usage | Planned |
+| [AgentForge](evaluations/agentforge/) | Agent task success, test pass rate, repair effectiveness, latency, token usage | Protocol ready; T4 verification pending |
 | [RealtyAI](evaluations/realtyai/) | Retrieval quality, answer quality, abstention, latency | Planned |
 | [Brain Tumor Segmentation](evaluations/brain-tumor-segmentation/) | Dice, IoU, class-wise sensitivity/specificity, inference cost | Planned |
 | [Autobot](evaluations/autobot/) | Tool selection/execution, recovery, latency, authorization behavior | Planned |
