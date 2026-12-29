@@ -235,6 +235,8 @@ def main() -> int:
     parser.add_argument("--coder-model", default="qwen2.5-coder:7b")
     parser.add_argument("--seed", type=int, default=42)
     parser.add_argument("--temperature", type=float, default=0.0)
+    parser.add_argument("--agentforge-commit", default=None,
+                        help="Optional source commit override; otherwise detected from the checkout.")
     parser.add_argument("--allow-cpu", action="store_true",
                         help="Allow a CPU run. Do not use for the GPU benchmark comparison.")
     args = parser.parse_args()
@@ -249,6 +251,17 @@ def main() -> int:
         parser.error(f"Unknown task id: {args.task_id}")
 
     hardware = hardware_snapshot()
+    try:
+        detected_commit = subprocess.check_output(
+            ["git", "-C", str(agentforge_dir), "rev-parse", "HEAD"],
+            text=True, stderr=subprocess.DEVNULL,
+        ).strip()
+        dirty = bool(subprocess.check_output(
+            ["git", "-C", str(agentforge_dir), "status", "--porcelain"],
+            text=True, stderr=subprocess.DEVNULL,
+        ).strip())
+    except Exception:
+        detected_commit, dirty = None, None
     if not args.allow_cpu and not hardware["gpu_available"]:
         print(json.dumps({
             "status": "blocked",
@@ -297,6 +310,15 @@ def main() -> int:
 
     project_dir = output_dir / "project"
     independent_score = score_candidate(task, project_dir, args.scorer)
+    placeholder_test_files = []
+    tests_dir = project_dir / "tests"
+    if tests_dir.is_dir():
+        for test_file in tests_dir.rglob("*.py"):
+            try:
+                if "def test_placeholder" in test_file.read_text(encoding="utf-8", errors="replace"):
+                    placeholder_test_files.append(str(test_file.relative_to(project_dir)))
+            except OSError:
+                pass
 
     prompt_tokens = [e["prompt_eval_count"] for e in events
                      if isinstance(e.get("prompt_eval_count"), int)]
@@ -307,11 +329,14 @@ def main() -> int:
         "run_id": run_id,
         "suite_id": registry["suite_id"],
         "task_id": task["task_id"],
+        "difficulty": task["difficulty"],
+        "category": task["category"],
         "arm": args.arm,
         "status": "completed" if execution_error is None else "execution_error",
         "source": {
             "repository": "https://github.com/ShreyanshShakya/agentforge",
-            "commit": args.agentforge_commit if hasattr(args, "agentforge_commit") else None,
+            "commit": args.agentforge_commit or detected_commit,
+            "working_tree_dirty": dirty,
         },
         "models": {"planner": args.planner_model, "coder": args.coder_model},
         "sampling": {"seed": args.seed, "temperature": args.temperature},
@@ -323,6 +348,7 @@ def main() -> int:
         "completion_tokens": sum(completion_tokens) if completion_tokens else None,
         "token_usage_available": bool(prompt_tokens or completion_tokens),
         "pipeline_file_results": pipeline_file_results,
+        "generated_test_placeholder_files": placeholder_test_files,
         "independent_score": independent_score,
         "task_success": bool(independent_score["all_tests_pass"]),
         "execution_error": execution_error,
