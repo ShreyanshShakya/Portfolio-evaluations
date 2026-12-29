@@ -1,0 +1,25 @@
+{
+  "experiment_id": "TODO",
+  "run_id": "TODO",
+  "status": "not_run",
+  "started_at_utc": null,
+  "finished_at_utc": null,
+  "source_commit": null,
+  "dataset_fingerprint": null,
+  "config_fingerprint": null,
+  "seed": null,
+  "environment": {
+    "runtime": null,
+    "accelerator": null,
+    "gpu_name": null,
+    "gpu_memory_gb": null,
+    "python": null,
+    "framework_versions": {}
+  },
+  "metrics": {},
+  "timings_seconds": {},
+  "resource_usage": {},
+  "artifacts": [],
+  "warnings": [],
+  "failure_reason": null
+}
