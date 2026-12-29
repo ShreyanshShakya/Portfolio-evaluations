@@ -1,0 +1,669 @@
+{
+  "suite_id": "agentforge-python-functions-v1",
+  "version": 1,
+  "scope": "Single-module Python function-generation pilot. Each task requires a solution.py module with the specified public function.",
+  "rules": {
+    "python": "3.10+",
+    "dependencies": "Python standard library only",
+    "artifact": "solution.py at the project root",
+    "scoring": "Benchmark-authored test cases; no AgentForge-generated tests are used to award task success.",
+    "case_semantics": "Each case supplies args and optional kwargs, plus either expected or raises."
+  },
+  "tasks": [
+    {
+      "task_id": "AF001",
+      "name": "parse_duration",
+      "difficulty": "medium",
+      "category": "string parsing",
+      "function": "parse_duration",
+      "prompt": "Create solution.py implementing parse_duration(text: str) -> int. Parse a non-negative duration made of integer tokens with units d, h, m, and s (for example '1d 2h 30m 5s'). Units may appear in any order but each unit may appear at most once. Allow arbitrary whitespace between tokens and around the whole input. Return total seconds. The empty/whitespace-only string represents zero. Reject unknown units, repeated units, negative values, decimals, and malformed text with ValueError. Use only the Python standard library.",
+      "cases": [
+        {
+          "args": [
+            "2h 30m 5s"
+          ],
+          "expected": 9005
+        },
+        {
+          "args": [
+            "1d 2h"
+          ],
+          "expected": 93600
+        },
+        {
+          "args": [
+            "45m"
+          ],
+          "expected": 2700
+        },
+        {
+          "args": [
+            "0s"
+          ],
+          "expected": 0
+        },
+        {
+          "args": [
+            "  3s  1h "
+          ],
+          "expected": 3603
+        },
+        {
+          "args": [
+            ""
+          ],
+          "expected": 0
+        },
+        {
+          "args": [
+            "3x"
+          ],
+          "raises": "ValueError"
+        },
+        {
+          "args": [
+            "1h 2h"
+          ],
+          "raises": "ValueError"
+        },
+        {
+          "args": [
+            "-2h"
+          ],
+          "raises": "ValueError"
+        },
+        {
+          "args": [
+            "1.5h"
+          ],
+          "raises": "ValueError"
+        },
+        {
+          "args": [
+            "1hxyz"
+          ],
+          "raises": "ValueError"
+        }
+      ]
+    },
+    {
+      "task_id": "AF002",
+      "name": "merge_intervals",
+      "difficulty": "medium",
+      "category": "algorithm",
+      "function": "merge_intervals",
+      "prompt": "Create solution.py implementing merge_intervals(intervals: list[list[int]]) -> list[list[int]]. Each interval is a pair [start, end] with start <= end. Return intervals sorted by start, merging both overlapping and touching intervals (so [1,3] and [3,5] become [1,5]). Do not mutate the input. Return [] for empty input. Reject malformed intervals or start > end with ValueError. Use only the Python standard library.",
+      "cases": [
+        {
+          "args": [
+            [
+              [
+                1,
+                3
+              ],
+              [
+                2,
+                6
+              ],
+              [
+                8,
+                10
+              ],
+              [
+                10,
+                12
+              ]
+            ]
+          ],
+          "expected": [
+            [
+              1,
+              6
+            ],
+            [
+              8,
+              12
+            ]
+          ]
+        },
+        {
+          "args": [
+            [
+              [
+                5,
+                7
+              ],
+              [
+                1,
+                2
+              ],
+              [
+                2,
+                4
+              ]
+            ]
+          ],
+          "expected": [
+            [
+              1,
+              4
+            ],
+            [
+              5,
+              7
+            ]
+          ]
+        },
+        {
+          "args": [
+            []
+          ],
+          "expected": []
+        },
+        {
+          "args": [
+            [
+              [
+                1,
+                1
+              ],
+              [
+                1,
+                1
+              ]
+            ]
+          ],
+          "expected": [
+            [
+              1,
+              1
+            ]
+          ]
+        },
+        {
+          "args": [
+            [
+              [
+                1,
+                4
+              ],
+              [
+                2,
+                3
+              ],
+              [
+                3,
+                8
+              ]
+            ]
+          ],
+          "expected": [
+            [
+              1,
+              8
+            ]
+          ]
+        },
+        {
+          "args": [
+            [
+              [
+                4,
+                2
+              ]
+            ]
+          ],
+          "raises": "ValueError"
+        },
+        {
+          "args": [
+            [
+              [
+                1,
+                2,
+                3
+              ]
+            ]
+          ],
+          "raises": "ValueError"
+        }
+      ]
+    },
+    {
+      "task_id": "AF003",
+      "name": "top_k_words",
+      "difficulty": "easy",
+      "category": "text processing",
+      "function": "top_k_words",
+      "prompt": "Create solution.py implementing top_k_words(text: str, k: int) -> list[list[object]]. Tokenize text into lowercase alphanumeric words using runs matching [a-z0-9]+, count frequencies, and return at most k entries as [word, count]. Sort by descending count, then ascending alphabetical word for ties. Return [] when k <= 0. Use only the Python standard library.",
+      "cases": [
+        {
+          "args": [
+            "Red blue red, GREEN blue red!",
+            2
+          ],
+          "expected": [
+            [
+              "red",
+              3
+            ],
+            [
+              "blue",
+              2
+            ]
+          ]
+        },
+        {
+          "args": [
+            "b a c b a c",
+            3
+          ],
+          "expected": [
+            [
+              "a",
+              2
+            ],
+            [
+              "b",
+              2
+            ],
+            [
+              "c",
+              2
+            ]
+          ]
+        },
+        {
+          "args": [
+            "Hello, HELLO...world 123!",
+            5
+          ],
+          "expected": [
+            [
+              "hello",
+              2
+            ],
+            [
+              "123",
+              1
+            ],
+            [
+              "world",
+              1
+            ]
+          ]
+        },
+        {
+          "args": [
+            "one two",
+            0
+          ],
+          "expected": []
+        },
+        {
+          "args": [
+            "!!!",
+            3
+          ],
+          "expected": []
+        }
+      ]
+    },
+    {
+      "task_id": "AF004",
+      "name": "group_transactions_by_month",
+      "difficulty": "medium",
+      "category": "data aggregation",
+      "function": "group_transactions_by_month",
+      "prompt": "Create solution.py implementing group_transactions_by_month(records: list[dict]) -> dict[str, int]. Each record contains 'date' as an ISO YYYY-MM-DD string and 'amount_cents' as an integer. Group and sum amounts by calendar month formatted YYYY-MM. Return a dictionary whose keys are in ascending month order. Empty input returns {}. Reject invalid dates, missing keys, or non-integer amounts with ValueError. Use only the Python standard library.",
+      "cases": [
+        {
+          "args": [
+            [
+              {
+                "date": "2025-01-03",
+                "amount_cents": 120
+              },
+              {
+                "date": "2025-01-25",
+                "amount_cents": 80
+              },
+              {
+                "date": "2025-02-01",
+                "amount_cents": 500
+              }
+            ]
+          ],
+          "expected": {
+            "2025-01": 200,
+            "2025-02": 500
+          }
+        },
+        {
+          "args": [
+            []
+          ],
+          "expected": {}
+        },
+        {
+          "args": [
+            [
+              {
+                "date": "2024-12-31",
+                "amount_cents": -50
+              },
+              {
+                "date": "2025-01-01",
+                "amount_cents": 150
+              }
+            ]
+          ],
+          "expected": {
+            "2024-12": -50,
+            "2025-01": 150
+          }
+        },
+        {
+          "args": [
+            [
+              {
+                "date": "not-a-date",
+                "amount_cents": 10
+              }
+            ]
+          ],
+          "raises": "ValueError"
+        },
+        {
+          "args": [
+            [
+              {
+                "date": "2025-01-01",
+                "amount_cents": "10"
+              }
+            ]
+          ],
+          "raises": "ValueError"
+        }
+      ]
+    },
+    {
+      "task_id": "AF005",
+      "name": "is_valid_brackets",
+      "difficulty": "easy",
+      "category": "stack",
+      "function": "is_valid_brackets",
+      "prompt": "Create solution.py implementing is_valid_brackets(text: str) -> bool. Return True only when every character is one of ()[]{} and brackets are correctly nested and matched. Empty string is valid. Any non-bracket character makes the input invalid. Use only the Python standard library.",
+      "cases": [
+        {
+          "args": [
+            "()[]{}"
+          ],
+          "expected": true
+        },
+        {
+          "args": [
+            "({[]})"
+          ],
+          "expected": true
+        },
+        {
+          "args": [
+            ""
+          ],
+          "expected": true
+        },
+        {
+          "args": [
+            "([)]"
+          ],
+          "expected": false
+        },
+        {
+          "args": [
+            "((("
+          ],
+          "expected": false
+        },
+        {
+          "args": [
+            "())"
+          ],
+          "expected": false
+        },
+        {
+          "args": [
+            "a()"
+          ],
+          "expected": false
+        }
+      ]
+    },
+    {
+      "task_id": "AF006",
+      "name": "deduplicate_preserve_order",
+      "difficulty": "easy",
+      "category": "list processing",
+      "function": "deduplicate_preserve_order",
+      "prompt": "Create solution.py implementing deduplicate_preserve_order(items: list) -> list. Return a new list containing the first occurrence of each item, preserving original order. Inputs contain hashable values. Do not mutate the input. Empty input returns []. Use only the Python standard library.",
+      "cases": [
+        {
+          "args": [
+            [
+              1,
+              2,
+              1,
+              3,
+              2,
+              4
+            ]
+          ],
+          "expected": [
+            1,
+            2,
+            3,
+            4
+          ]
+        },
+        {
+          "args": [
+            [
+              "a",
+              "b",
+              "a",
+              "A"
+            ]
+          ],
+          "expected": [
+            "a",
+            "b",
+            "A"
+          ]
+        },
+        {
+          "args": [
+            []
+          ],
+          "expected": []
+        },
+        {
+          "args": [
+            [
+              0,
+              false,
+              1,
+              true
+            ]
+          ],
+          "expected": [
+            0,
+            1
+          ]
+        }
+      ]
+    },
+    {
+      "task_id": "AF007",
+      "name": "find_missing_ranges",
+      "difficulty": "medium",
+      "category": "algorithm",
+      "function": "find_missing_ranges",
+      "prompt": "Create solution.py implementing find_missing_ranges(nums: list[int], lower: int, upper: int) -> list[list[int]]. Return inclusive [start, end] ranges of integers in [lower, upper] absent from nums. nums may be unsorted and contain duplicates. Ignore values outside the bounds. Return [] when lower > upper. Do not mutate nums. Use only the Python standard library.",
+      "cases": [
+        {
+          "args": [
+            [
+              0,
+              1,
+              3,
+              50,
+              75
+            ],
+            0,
+            99
+          ],
+          "expected": [
+            [
+              2,
+              2
+            ],
+            [
+              4,
+              49
+            ],
+            [
+              51,
+              74
+            ],
+            [
+              76,
+              99
+            ]
+          ]
+        },
+        {
+          "args": [
+            [
+              1,
+              1,
+              1
+            ],
+            1,
+            1
+          ],
+          "expected": []
+        },
+        {
+          "args": [
+            [],
+            -2,
+            2
+          ],
+          "expected": [
+            [
+              -2,
+              2
+            ]
+          ]
+        },
+        {
+          "args": [
+            [
+              5,
+              2,
+              2,
+              9
+            ],
+            2,
+            10
+          ],
+          "expected": [
+            [
+              3,
+              4
+            ],
+            [
+              6,
+              8
+            ],
+            [
+              10,
+              10
+            ]
+          ]
+        },
+        {
+          "args": [
+            [
+              1,
+              2,
+              3
+            ],
+            5,
+            2
+          ],
+          "expected": []
+        }
+      ]
+    },
+    {
+      "task_id": "AF008",
+      "name": "calculate_discounted_price",
+      "difficulty": "medium",
+      "category": "numeric validation",
+      "function": "calculate_discounted_price",
+      "prompt": "Create solution.py implementing calculate_discounted_price(price_cents: int, discount_percent: int) -> int. price_cents must be a non-negative integer and discount_percent must be an integer from 0 through 100 inclusive; otherwise raise ValueError. Return the discounted price in integer cents, rounding half up to the nearest cent. Avoid floating-point arithmetic. Use only the Python standard library.",
+      "cases": [
+        {
+          "args": [
+            1000,
+            15
+          ],
+          "expected": 850
+        },
+        {
+          "args": [
+            999,
+            10
+          ],
+          "expected": 899
+        },
+        {
+          "args": [
+            1,
+            50
+          ],
+          "expected": 1
+        },
+        {
+          "args": [
+            100,
+            100
+          ],
+          "expected": 0
+        },
+        {
+          "args": [
+            100,
+            0
+          ],
+          "expected": 100
+        },
+        {
+          "args": [
+            -1,
+            10
+          ],
+          "raises": "ValueError"
+        },
+        {
+          "args": [
+            100,
+            101
+          ],
+          "raises": "ValueError"
+        }
+      ]
+    }
+  ]
+}
