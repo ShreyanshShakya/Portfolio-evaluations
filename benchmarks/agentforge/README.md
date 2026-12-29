@@ -61,3 +61,37 @@ The connected Colab runtime inspected on 2026-12-29 reports a CPU-only runtime (
 ## Result status
 
 No AgentForge benchmark result is available yet. This directory contains only the benchmark specification and scorer.
+
+## Colab T4 setup
+
+From a connected Colab T4 notebook, clone this repository or run the setup script:
+
+```bash
+!bash /content/portfolio-evaluations/benchmarks/agentforge/setup_colab.sh
+```
+
+The setup script checks for `nvidia-smi`, installs AgentForge dependencies and Ollama, starts the Ollama server, and pulls the two model tags used by AgentForge's repository defaults.
+
+Run each arm for the same task in separate invocations:
+
+```bash
+%cd /content/portfolio-evaluations
+!python benchmarks/agentforge/run_benchmark.py --agentforge-dir /content/agentforge --task-id AF001 --arm single_agent
+!python benchmarks/agentforge/run_benchmark.py --agentforge-dir /content/agentforge --task-id AF001 --arm multiagent_no_code_repair
+!python benchmarks/agentforge/run_benchmark.py --agentforge-dir /content/agentforge --task-id AF001 --arm multiagent_repair
+```
+
+Repeat for `AF002` through `AF008`. Each invocation writes a machine-readable run record and preserves the generated project under the results artifact directory. The runner records the AgentForge checkout commit and whether its working tree is dirty.
+
+The runner applies a common seed and temperature to all Ollama calls, disables cache reads, and sets file-generation workers to one. It refuses CPU-only execution by default. Do not pass `--allow-cpu` for results intended to be compared with the T4 benchmark.
+
+## Output interpretation
+
+- `task_success` is based only on the independent benchmark scorer.
+- `pipeline_file_results` are AgentForge's own internal file-level diagnostics.
+- `generated_test_placeholder_files` identifies files where AgentForge fell back to a trivial passing test.
+- `fixer_calls` and per-file `attempts` describe repair activity.
+- `model_calls`, token counters, and latency describe inference cost. Token counters may be unavailable depending on the Ollama response/runtime version.
+- `execution_error` records pipeline exceptions; an execution error is not a successful task.
+
+The first pass is a smoke pilot (one trial per task/arm). It is not enough to make a statistical claim about model superiority. After validating the runner and task suite, repeat trials and report per-task paired outcomes and uncertainty.
