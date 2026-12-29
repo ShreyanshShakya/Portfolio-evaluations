@@ -9,7 +9,7 @@ source:
   repository: TODO
   commit: TODO
   working_tree_clean: TODO
- data:
+data:
   dataset_name: TODO
   version_or_snapshot: TODO
   provenance: TODO
