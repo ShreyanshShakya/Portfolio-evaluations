@@ -1,0 +1,11 @@
+{
+  "archive": "AF007-test-generator-contract-fix-2026-12-29.tar.gz.b64",
+  "encoding": "base64(gzip(tar))",
+  "sha256_tar_gz": "3df5265f08ddaa1cf17ef3616f8a0b553a3318aa20245a27dfc431ec834b3e18",
+  "included_paths": [
+    "evaluations/agentforge/results/runs/AF007/multiagent_repair/20261229T174649Z-431c09d0.json",
+    "evaluations/agentforge/results/artifacts/AF007/multiagent_repair/20261229T174649Z-431c09d0",
+    "evaluations/agentforge/reports/AF007-test-generator-contract-fix-2026-12-29.md"
+  ],
+  "size_bytes_tar_gz": 14691
+}

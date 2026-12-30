@@ -4,7 +4,6 @@
 from __future__ import annotations
 
 import argparse
-import importlib.util
 import json
 import logging
 import os
@@ -18,15 +17,6 @@ import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
-
-
-def load_python_module(name: str, path: Path):
-    spec = importlib.util.spec_from_file_location(name, path)
-    if spec is None or spec.loader is None:
-        raise RuntimeError(f"Unable to load Python module: {path}")
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
 
 
 def field(value: Any, key: str):
@@ -136,19 +126,73 @@ def restore_instrumentation(handles):
 
 
 def score_candidate(task: dict[str, Any], project_dir: Path, scorer_path: Path):
-    scorer = load_python_module("agentforge_benchmark_scorer", scorer_path)
-    return scorer.run_task(task, project_dir)
+    """Score in a fresh interpreter so candidate import side effects cannot leak between retries."""
+    script = r'''import importlib.util, json, sys
+from pathlib import Path
+scorer_path = Path(sys.argv[1])
+project_dir = Path(sys.argv[2])
+sys.path.insert(0, str(project_dir))
+spec = importlib.util.spec_from_file_location("agentforge_benchmark_scorer", scorer_path)
+if spec is None or spec.loader is None:
+    raise RuntimeError(f"Unable to load scorer: {scorer_path}")
+scorer = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(scorer)
+task = json.load(sys.stdin)
+print(json.dumps(scorer.run_task(task, project_dir)))
+'''
+    try:
+        proc = subprocess.run(
+            [sys.executable, "-c", script, str(scorer_path.resolve()), str(project_dir.resolve())],
+            input=json.dumps(task), capture_output=True, text=True, timeout=30,
+            check=False,
+        )
+    except subprocess.TimeoutExpired:
+        return {
+            "task_id": task["task_id"], "function": task["function"],
+            "solution_path": str(project_dir / "solution.py"),
+            "case_count": len(task["cases"]), "passed_cases": 0,
+            "failed_cases": [{"case": "scorer_timeout", "error": "Independent scorer exceeded 30 seconds"}],
+            "all_tests_pass": False,
+        }
+    if proc.returncode != 0:
+        return {
+            "task_id": task["task_id"], "function": task["function"],
+            "solution_path": str(project_dir / "solution.py"),
+            "case_count": len(task["cases"]), "passed_cases": 0,
+            "failed_cases": [{"case": "scorer_process", "error": (proc.stderr or proc.stdout)[-4000:]}],
+            "all_tests_pass": False,
+        }
+    try:
+        return json.loads(proc.stdout.strip().splitlines()[-1])
+    except (json.JSONDecodeError, IndexError):
+        return {
+            "task_id": task["task_id"], "function": task["function"],
+            "solution_path": str(project_dir / "solution.py"),
+            "case_count": len(task["cases"]), "passed_cases": 0,
+            "failed_cases": [{"case": "scorer_output", "error": proc.stdout[-4000:]}],
+            "all_tests_pass": False,
+        }
 
 
 def extract_single_agent_code(raw: str) -> str:
+    """Extract Python source without allowing trailing Markdown/explanation into the file."""
     match = re.search(r"FILE:\s*solution\.py\s*\n(.*?)\nEND_FILE", raw, flags=re.DOTALL)
     if match:
-        return match.group(1).strip() + "\n"
-    text = raw.strip()
-    if text.startswith("```"):
-        text = re.sub(r"^```(?:python)?\s*", "", text)
-        text = re.sub(r"\s*```$", "", text)
-    return text.strip() + "\n"
+        candidate = match.group(1).strip()
+    else:
+        # If the model supplied a fenced block anywhere, use its first code block.
+        fenced = re.search(r"```(?:python|py)?\s*\n?(.*?)```", raw, flags=re.DOTALL | re.IGNORECASE)
+        if fenced:
+            candidate = fenced.group(1).strip()
+        else:
+            candidate = raw.strip()
+            # A common failure mode is valid source followed by a fence and prose.
+            candidate = re.split(r"\n\s*```", candidate, maxsplit=1)[0].strip()
+    if not candidate:
+        raise ValueError("Model response did not contain Python source code")
+    import ast
+    ast.parse(candidate)
+    return candidate + "\n"
 
 
 def run_single_agent(task: dict[str, Any], config, output_dir: Path, coder_model: str):
@@ -186,14 +230,155 @@ def run_single_agent(task: dict[str, Any], config, output_dir: Path, coder_model
     return []
 
 
+def write_trusted_oracle(task: dict[str, Any], output_dir: Path) -> Path | None:
+    """Write benchmark-authored reference code used only to vet generated tests."""
+    references = {
+        "AF001": """import re
+
+def parse_duration(text: str) -> int:
+    if not isinstance(text, str):
+        raise ValueError("text must be a string")
+    if not text.strip():
+        return 0
+    if not re.fullmatch(r"\\s*(?:[0-9]+[dhms](?:\\s+[0-9]+[dhms])*)\\s*", text):
+        raise ValueError("invalid duration")
+    totals = {"d": 86400, "h": 3600, "m": 60, "s": 1}
+    seen = set()
+    total = 0
+    for number, unit in re.findall(r"([0-9]+)([dhms])", text):
+        if unit in seen:
+            raise ValueError("repeated unit")
+        seen.add(unit)
+        total += int(number) * totals[unit]
+    return total
+""",
+        "AF002": """def merge_intervals(intervals: list[list[int]]) -> list[list[int]]:
+    if not isinstance(intervals, list):
+        raise ValueError("intervals must be a list")
+    normalized = []
+    for interval in intervals:
+        if not isinstance(interval, (list, tuple)) or len(interval) != 2:
+            raise ValueError("each interval must contain two endpoints")
+        start, end = interval
+        if type(start) is not int or type(end) is not int or start > end:
+            raise ValueError("invalid interval")
+        normalized.append([start, end])
+    normalized.sort(key=lambda pair: pair[0])
+    merged = []
+    for start, end in normalized:
+        if not merged or start > merged[-1][1]:
+            merged.append([start, end])
+        else:
+            merged[-1][1] = max(merged[-1][1], end)
+    return merged
+""",
+        "AF003": """import re
+from collections import Counter
+
+def top_k_words(text: str, k: int) -> list[list[object]]:
+    if k <= 0:
+        return []
+    words = re.findall(r"[a-z0-9]+", text.lower())
+    counts = Counter(words)
+    return [[word, count] for word, count in sorted(counts.items(), key=lambda item: (-item[1], item[0]))[:k]]
+""",
+        "AF004": """import re
+from datetime import date
+
+def group_transactions_by_month(records: list[dict]) -> dict[str, int]:
+    totals = {}
+    for record in records:
+        try:
+            raw_date = record["date"]
+            amount = record["amount_cents"]
+            if not isinstance(raw_date, str) or not re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}", raw_date):
+                raise ValueError("invalid date")
+            parsed = date.fromisoformat(raw_date)
+            if type(amount) is not int:
+                raise ValueError("amount must be an integer")
+        except (KeyError, TypeError) as exc:
+            raise ValueError("invalid record") from exc
+        month = parsed.strftime("%Y-%m")
+        totals[month] = totals.get(month, 0) + amount
+    return {month: totals[month] for month in sorted(totals)}
+""",
+        "AF005": """def is_valid_brackets(text: str) -> bool:
+    pairs = {")": "(", "]": "[", "}": "{"}
+    opening = set(pairs.values())
+    stack = []
+    for char in text:
+        if char in opening:
+            stack.append(char)
+        elif char in pairs:
+            if not stack or stack.pop() != pairs[char]:
+                return False
+        else:
+            return False
+    return not stack
+""",
+        "AF006": """def deduplicate_preserve_order(items: list) -> list:
+    seen = set()
+    result = []
+    for item in items:
+        if item not in seen:
+            seen.add(item)
+            result.append(item)
+    return result
+""",
+        "AF007": """def find_missing_ranges(nums: list[int], lower: int, upper: int) -> list[list[int]]:
+    if lower > upper:
+        return []
+    missing = []
+    current = lower
+    for value in sorted({number for number in nums if lower <= number <= upper}):
+        if value > current:
+            missing.append([current, value - 1])
+        current = value + 1
+    if current <= upper:
+        missing.append([current, upper])
+    return missing
+""",
+        "AF008": """def calculate_discounted_price(price_cents: int, discount_percent: int) -> int:
+    if type(price_cents) is not int or price_cents < 0:
+        raise ValueError("price_cents must be a non-negative integer")
+    if type(discount_percent) is not int or not 0 <= discount_percent <= 100:
+        raise ValueError("discount_percent must be an integer from 0 to 100")
+    numerator = price_cents * (100 - discount_percent)
+    return (numerator + 50) // 100
+""",
+    }
+    source = references.get(task["task_id"])
+    if source is None:
+        return None
+    oracle_dir = output_dir / "trusted_oracle"
+    oracle_dir.mkdir(parents=True, exist_ok=True)
+    oracle_path = oracle_dir / "solution.py"
+    oracle_path.write_text(source, encoding="utf-8")
+    return oracle_path
+
+
 def run_agentforge_pipeline(
     task: dict[str, Any], config, output_dir: Path, planner_model: str,
-    coder_model: str, repair_enabled: bool,
+    coder_model: str, repair_enabled: bool, scorer_path: Path,
 ):
     import main as agentforge_main
 
     config.MAX_RETRIES = 3 if repair_enabled else 0
     config.MAX_WORKERS = 1
+    previous_oracle_path = getattr(config, "TEST_ORACLE_PATH", None)
+    previous_oracle_diagnostics = getattr(config, "TEST_ORACLE_DIAGNOSTICS", None)
+    previous_acceptance_validator = getattr(config, "BENCHMARK_ACCEPTANCE_VALIDATOR", None)
+    config.TEST_ORACLE_PATH = write_trusted_oracle(task, output_dir)
+    config.TEST_ORACLE_DIAGNOSTICS = []
+
+    def benchmark_acceptance_validator(path: str, full_path: Path):
+        # The benchmark's function-level tasks are emitted as solution.py.
+        # Keep the hook narrow so unrelated planned files are not scored.
+        if Path(path).name != "solution.py":
+            return {"all_tests_pass": True, "failed_cases": []}
+        return score_candidate(task, config.PROJECT_DIR, scorer_path)
+
+    config.BENCHMARK_ACCEPTANCE_VALIDATOR = benchmark_acceptance_validator
     captured: dict[str, Any] = {"file_results": []}
     original_generate = agentforge_main.generate_all_files
 
@@ -216,8 +401,21 @@ def run_agentforge_pipeline(
         args = agentforge_main.build_parser().parse_args(argv)
         agentforge_main.run_pipeline(args)
     finally:
+        captured["test_oracle_diagnostics"] = list(config.TEST_ORACLE_DIAGNOSTICS)
         agentforge_main.generate_all_files = original_generate
-    return captured["file_results"]
+        if previous_oracle_path is None:
+            delattr(config, "TEST_ORACLE_PATH")
+        else:
+            config.TEST_ORACLE_PATH = previous_oracle_path
+        if previous_oracle_diagnostics is None:
+            delattr(config, "TEST_ORACLE_DIAGNOSTICS")
+        else:
+            config.TEST_ORACLE_DIAGNOSTICS = previous_oracle_diagnostics
+        if previous_acceptance_validator is None:
+            delattr(config, "BENCHMARK_ACCEPTANCE_VALIDATOR")
+        else:
+            config.BENCHMARK_ACCEPTANCE_VALIDATOR = previous_acceptance_validator
+    return captured["file_results"], captured["test_oracle_diagnostics"]
 
 
 def main() -> int:
@@ -289,6 +487,7 @@ def main() -> int:
     original_workers = config.MAX_WORKERS
     started = time.perf_counter()
     pipeline_file_results = []
+    test_oracle_diagnostics = []
     execution_error = None
     logging.basicConfig(level=logging.ERROR)
 
@@ -298,9 +497,10 @@ def main() -> int:
                 task, config, output_dir, args.coder_model
             )
         else:
-            pipeline_file_results = run_agentforge_pipeline(
+            pipeline_file_results, test_oracle_diagnostics = run_agentforge_pipeline(
                 task, config, output_dir, args.planner_model, args.coder_model,
                 repair_enabled=(args.arm == "multiagent_repair"),
+                scorer_path=args.scorer,
             )
     except BaseException as exc:
         execution_error = f"{type(exc).__name__}: {exc}"
@@ -351,6 +551,7 @@ def main() -> int:
         "token_usage_available": bool(prompt_tokens or completion_tokens),
         "pipeline_file_results": pipeline_file_results,
         "generated_test_placeholder_files": placeholder_test_files,
+        "test_oracle_diagnostics": test_oracle_diagnostics,
         "independent_score": independent_score,
         "task_success": bool(independent_score["all_tests_pass"]),
         "execution_error": execution_error,

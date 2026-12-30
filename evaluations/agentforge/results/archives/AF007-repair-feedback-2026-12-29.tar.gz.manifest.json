@@ -1,0 +1,14 @@
+{
+  "archive": "AF007-repair-feedback-2026-12-29.tar.gz.b64",
+  "encoding": "base64(gzip(tar))",
+  "sha256_tar_gz": "3d146a2a471f9fb3cdcbfb6ed8b240a7e6ac21b7a8bfb018eeadf8dfbb5bb521",
+  "included_paths": [
+    "evaluations/agentforge/results/runs/AF007/multiagent_no_code_repair/20261229T173020Z-437510b3.json",
+    "evaluations/agentforge/results/runs/AF007/multiagent_repair/20261229T173549Z-25e44b30.json",
+    "evaluations/agentforge/results/artifacts/AF007/multiagent_no_code_repair/20261229T173020Z-437510b3",
+    "evaluations/agentforge/results/artifacts/AF007/multiagent_repair/20261229T173549Z-25e44b30",
+    "evaluations/agentforge/reports/AF007-repair-feedback-regression-2026-12-29.md"
+  ],
+  "size_bytes_tar_gz": 23412,
+  "size_bytes_base64": 31217
+}
