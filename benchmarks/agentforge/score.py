@@ -11,7 +11,8 @@ from pathlib import Path
 from typing import Any
 
 
-def load_module(solution_path: Path):
+def load_module(solution_path: Path) -> Any:
+    """Load a Python module from a file path."""
     spec = importlib.util.spec_from_file_location("agentforge_candidate_solution", solution_path)
     if spec is None or spec.loader is None:
         raise ImportError(f"Cannot load candidate module: {solution_path}")

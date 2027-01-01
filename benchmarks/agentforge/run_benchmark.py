@@ -4,9 +4,9 @@
 from __future__ import annotations
 
 import argparse
+import ast
 import json
 import logging
-import os
 import platform
 import re
 import subprocess
@@ -18,14 +18,24 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+# Constants
+NVIDIA_SMI_TIMEOUT = 10
+SCORER_TIMEOUT = 30
+ERROR_TRUNCATE_CHARS = 4000
+ELAPSED_PRECISION = 6
+JSON_INDENT = 2
 
-def field(value: Any, key: str):
+
+def field(value: Any, key: str) -> Any:
+    """Safely get an attribute or item from value, returning None on missing key."""
     result = getattr(value, key, None)
     if result is not None:
         return result
+    if isinstance(value, dict):
+        return value.get(key)
     try:
         return value[key]
-    except Exception:
+    except (KeyError, TypeError):
         return None
 
 
@@ -51,7 +61,7 @@ def hardware_snapshot() -> dict[str, Any]:
     try:
         proc = subprocess.run(
             ["nvidia-smi", "--query-gpu=name,memory.total", "--format=csv,noheader"],
-            capture_output=True, text=True, timeout=10, check=False,
+            capture_output=True, text=True, timeout=NVIDIA_SMI_TIMEOUT, check=False,
         )
         snapshot["nvidia_smi"] = proc.stdout.strip() or proc.stderr.strip()
     except Exception as exc:
@@ -60,17 +70,38 @@ def hardware_snapshot() -> dict[str, Any]:
 
 
 def install_instrumentation(agentforge_dir: Path, seed: int, temperature: float):
-    """Capture per-agent Ollama calls and pipeline file outcomes."""
-    sys.path.insert(0, str(agentforge_dir))
-    import config
-    from agents.base_agent import BaseAgent
-    import agents.base_agent as base_agent_module
+    """Capture per-agent Ollama calls and pipeline file outcomes.
+
+    Uses importlib to load config and base_agent modules from agentforge_dir
+    without mutating sys.path. Returns (config, events, handles) where handles
+    can be passed to restore_instrumentation() to undo monkey-patching.
+    """
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location(
+        "agentforge_config", agentforge_dir / "config.py"
+    )
+    if spec is None or spec.loader is None:
+        raise ImportError(f"Cannot load config from {agentforge_dir}")
+    config_module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(config_module)
+
+    base_agent_path = agentforge_dir / "agents" / "base_agent.py"
+    spec = importlib.util.spec_from_file_location(
+        "agentforge_base_agent", base_agent_path
+    )
+    if spec is None or spec.loader is None:
+        raise ImportError(f"Cannot load base_agent from {base_agent_path}")
+    base_agent_module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(base_agent_module)
+
+    BaseAgent = base_agent_module.BaseAgent
+    original_chat = base_agent_module.chat
+    original_run = BaseAgent.run
 
     events: list[dict[str, Any]] = []
     event_lock = threading.Lock()
     context = threading.local()
-    original_chat = base_agent_module.chat
-    original_run = BaseAgent.run
 
     def tracked_run(self, task: str, use_cache: bool = True):
         previous = getattr(context, "agent", None)
@@ -116,10 +147,11 @@ def install_instrumentation(agentforge_dir: Path, seed: int, temperature: float)
 
     BaseAgent.run = tracked_run
     base_agent_module.chat = tracked_chat
-    return config, events, (BaseAgent, original_run, base_agent_module, original_chat)
+    return config_module, events, (BaseAgent, original_run, base_agent_module, original_chat)
 
 
 def restore_instrumentation(handles):
+    """Restore original agent module state after instrumentation."""
     BaseAgent, original_run, base_agent_module, original_chat = handles
     BaseAgent.run = original_run
     base_agent_module.chat = original_chat
@@ -143,7 +175,7 @@ print(json.dumps(scorer.run_task(task, project_dir)))
     try:
         proc = subprocess.run(
             [sys.executable, "-c", script, str(scorer_path.resolve()), str(project_dir.resolve())],
-            input=json.dumps(task), capture_output=True, text=True, timeout=30,
+            input=json.dumps(task), capture_output=True, text=True, timeout=SCORER_TIMEOUT,
             check=False,
         )
     except subprocess.TimeoutExpired:
@@ -159,7 +191,7 @@ print(json.dumps(scorer.run_task(task, project_dir)))
             "task_id": task["task_id"], "function": task["function"],
             "solution_path": str(project_dir / "solution.py"),
             "case_count": len(task["cases"]), "passed_cases": 0,
-            "failed_cases": [{"case": "scorer_process", "error": (proc.stderr or proc.stdout)[-4000:]}],
+            "failed_cases": [{"case": "scorer_process", "error": (proc.stderr or proc.stdout)[-ERROR_TRUNCATE_CHARS:]}],
             "all_tests_pass": False,
         }
     try:
@@ -169,7 +201,7 @@ print(json.dumps(scorer.run_task(task, project_dir)))
             "task_id": task["task_id"], "function": task["function"],
             "solution_path": str(project_dir / "solution.py"),
             "case_count": len(task["cases"]), "passed_cases": 0,
-            "failed_cases": [{"case": "scorer_output", "error": proc.stdout[-4000:]}],
+            "failed_cases": [{"case": "scorer_output", "error": proc.stdout[-ERROR_TRUNCATE_CHARS:]}],
             "all_tests_pass": False,
         }
 
@@ -190,12 +222,12 @@ def extract_single_agent_code(raw: str) -> str:
             candidate = re.split(r"\n\s*```", candidate, maxsplit=1)[0].strip()
     if not candidate:
         raise ValueError("Model response did not contain Python source code")
-    import ast
     ast.parse(candidate)
     return candidate + "\n"
 
 
 def run_single_agent(task: dict[str, Any], config, output_dir: Path, coder_model: str):
+    """Run a single-agent baseline pipeline for the given task."""
     from agents.base_agent import BaseAgent
 
     config.OUTPUT_DIR = output_dir
@@ -231,7 +263,11 @@ def run_single_agent(task: dict[str, Any], config, output_dir: Path, coder_model
 
 
 def write_trusted_oracle(task: dict[str, Any], output_dir: Path) -> Path | None:
-    """Write benchmark-authored reference code used only to vet generated tests."""
+    """Write benchmark-authored reference code used only to vet generated tests.
+
+    Returns the path to the written oracle file, or None if no reference exists
+    for the given task ID.
+    """
     references = {
         "AF001": """import re
 
@@ -360,7 +396,11 @@ def group_transactions_by_month(records: list[dict]) -> dict[str, int]:
 def run_agentforge_pipeline(
     task: dict[str, Any], config, output_dir: Path, planner_model: str,
     coder_model: str, repair_enabled: bool, scorer_path: Path,
-):
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """Run the AgentForge multi-agent pipeline for the given task.
+
+    Returns a tuple of (file_results, test_oracle_diagnostics).
+    """
     import main as agentforge_main
 
     config.MAX_RETRIES = 3 if repair_enabled else 0
@@ -419,6 +459,7 @@ def run_agentforge_pipeline(
 
 
 def main() -> int:
+    logging.basicConfig(level=logging.ERROR)
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--task-id", required=True)
     parser.add_argument(
@@ -438,6 +479,8 @@ def main() -> int:
                         help="Optional source commit override; otherwise detected from the checkout.")
     parser.add_argument("--allow-cpu", action="store_true",
                         help="Allow a CPU run. Do not use for the GPU benchmark comparison.")
+    parser.add_argument("--include-llm-calls", action="store_true",
+                        help="Include full LLM call events in the JSON result file.")
     args = parser.parse_args()
 
     agentforge_dir = args.agentforge_dir.resolve()
@@ -453,14 +496,19 @@ def main() -> int:
     try:
         detected_commit = subprocess.check_output(
             ["git", "-C", str(agentforge_dir), "rev-parse", "HEAD"],
-            text=True, stderr=subprocess.DEVNULL,
+            text=True, stderr=subprocess.PIPE,
         ).strip()
+    except (subprocess.CalledProcessError, FileNotFoundError) as exc:
+        logging.warning("Git commit detection failed: %s", exc)
+        detected_commit = None
+    try:
         dirty = bool(subprocess.check_output(
             ["git", "-C", str(agentforge_dir), "status", "--porcelain"],
-            text=True, stderr=subprocess.DEVNULL,
+            text=True, stderr=subprocess.PIPE,
         ).strip())
-    except Exception:
-        detected_commit, dirty = None, None
+    except (subprocess.CalledProcessError, FileNotFoundError) as exc:
+        logging.warning("Git dirty detection failed: %s", exc)
+        dirty = None
     gpu_matches = args.expected_gpu.lower() in str(hardware.get("gpu_name") or "").lower()
     if not args.allow_cpu and (not hardware["gpu_available"] or not gpu_matches):
         print(json.dumps({
@@ -473,7 +521,7 @@ def main() -> int:
     for model in [args.planner_model, args.coder_model]:
         check = subprocess.run(["ollama", "show", model], capture_output=True, text=True)
         if check.returncode != 0:
-            print(f"Required Ollama model is not available: {model}\n{check.stderr}", file=sys.stderr)
+            logging.error("Required Ollama model is not available: %s\n%s", model, check.stderr)
             return 2
 
     run_id = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ") + "-" + uuid.uuid4().hex[:8]
@@ -489,8 +537,6 @@ def main() -> int:
     pipeline_file_results = []
     test_oracle_diagnostics = []
     execution_error = None
-    logging.basicConfig(level=logging.ERROR)
-
     try:
         if args.arm == "single_agent":
             pipeline_file_results = run_single_agent(
@@ -502,7 +548,7 @@ def main() -> int:
                 repair_enabled=(args.arm == "multiagent_repair"),
                 scorer_path=args.scorer,
             )
-    except BaseException as exc:
+    except Exception as exc:
         execution_error = f"{type(exc).__name__}: {exc}"
     finally:
         elapsed = time.perf_counter() - started
@@ -556,13 +602,13 @@ def main() -> int:
         "task_success": bool(independent_score["all_tests_pass"]),
         "execution_error": execution_error,
         "output_directory": str(output_dir),
-        "llm_calls": events,
+        **({"llm_calls": events} if args.include_llm_calls else {}),
     }
     result_path = args.results_dir / "runs" / task["task_id"] / args.arm / f"{run_id}.json"
     result_path.parent.mkdir(parents=True, exist_ok=True)
     result_path.write_text(json.dumps(result, indent=2) + "\n", encoding="utf-8")
-    print(json.dumps(result, indent=2))
-    print(f"\nSaved run record: {result_path}")
+    logging.info(json.dumps(result, indent=2))
+    logging.info("Saved run record: %s", result_path)
     return 0 if result["task_success"] else 1
 
 
