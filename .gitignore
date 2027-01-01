@@ -3,3 +3,7 @@
 
 # Repo-specific agent instructions (local only)
 AGENTS.md
+
+# Python bytecode
+__pycache__/
+*.pyc
